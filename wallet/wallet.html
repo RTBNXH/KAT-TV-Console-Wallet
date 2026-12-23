@@ -552,7 +552,7 @@ function restoreShowQr(){
 // /miner/kat-miner-worker.js. Light client = gateway-visible screen,
 // NOT a full/P2P node, does not relay blocks. Mining opt-in only.
 let lightOn=true,lightTimer=null,netTimer=null;
-let mineMode='pool',secureOn=false,minerWorker=null,coreWatchdog=null,coreReady=false;
+let mineMode='pool',secureOn=false,minerWorker=null,minerMain=null,mineEngine='',coreWatchdog=null,coreReady=false;
 let mineState='Off. Nothing is mining.',mineSteps=['','','',''];
 function lcDeviceType(){const ua=(navigator.userAgent||'').toLowerCase();
   if(/playstation|xbox|nintendo/.test(ua))return 'console';
@@ -591,7 +591,7 @@ function mineHtml(){
   <p class="dim" id="modeterms">${mineTerms()}</p>
   <p class="dim">Payout address: <span id="minepayout">${addr?'<code style="word-break:break-all">'+esc(addr)+'</code>':
     'none yet — create/import a wallet (Wallet tab), or pair your phone by QR (Pair tab). Mining pays that address.'}</span></p>
-  <details><summary>Mining steps</summary><div>${['1. Device check (WebAssembly + Worker)','2. RandomX miner core loads',
+  <details><summary>Mining steps</summary><div>${['1. Device check (WebAssembly; Worker optional — main-thread fallback)','2. RandomX miner core loads',
     '3. Pool connection (WebSocket stratum)','4. Mining to your address — verified hashrate only']
     .map((t,i)=>'<p class="dim" id="mstep'+(i+1)+'">'+(mineSteps[i]?mineSteps[i]+' ':'')+t+'</p>').join('')}</div></details>
   <p id="securestate">${mineState}</p></div>`;
@@ -605,7 +605,7 @@ function refreshMinePayout(){
 function mineTerms(){return mineMode==='pool'?
   'Pool: shares earn PPLNS credit toward block rewards. Fee 1%. Payout at 0.1 KAT from the pool wallet — earnings sit in the pool float until payout (custodial, disclosed). Steady small earnings instead of a solo lottery.':
   'Solo: a found block pays your address directly. No fee, no pool float — but at browser/TV hashrate a block may effectively never come.';}
-function setMineMode(m){mineMode=m==='solo'?'solo':'pool';
+function setMineMode(m){if(typeof guardLocked==='function'&&guardLocked())return;mineMode=m==='solo'?'solo':'pool';
   const t=document.getElementById('modeterms');if(t)t.textContent=mineTerms();
   const p=document.getElementById('modepool'),s2=document.getElementById('modesolo');
   if(p)p.className='segbtn'+(mineMode==='pool'?' segon':'');
@@ -654,57 +654,189 @@ function toggleLight(){
   }else startLight();
   const b=document.querySelector('#lightcard button');
   if(b)b.textContent=lightOn?'Disconnect light node':'Connect light node';}
+function stopMiner(){
+  if(minerWorker){try{minerWorker.postMessage({type:'stop'});}catch(e){}
+    try{minerWorker.terminate();}catch(e){}minerWorker=null;}
+  if(minerMain){try{minerMain.stop();}catch(e){}minerMain=null;}
+  if(coreWatchdog){clearTimeout(coreWatchdog);coreWatchdog=null;}
+  coreReady=false;mineEngine='';}
+function handleMineMsg(m,addr){
+  if(m.type==='hashrate'){mineStep(2,'✓');mineStep(3,'✓');mineStep(4,'▶');
+    mineMsg('Mining '+(mineMode==='pool'?'pool (1% fee, payout at 0.1 KAT)':'solo')+
+      ' to <b>'+esc(addr)+'</b> · measured '+m.hs.toFixed(2)+' H/s ('+m.hashes+' hashes'+
+      (mineEngine?', '+esc(mineEngine):'')+'). Participation mining.');}
+  else if(m.type==='share'){mineMsg(m.block?
+    (mineMode==='pool'?'✓ BLOCK FOUND — PPLNS credit split, payout at 0.1 KAT.':
+     '✓ BLOCK FOUND — reward pays your address directly.'):
+    (m.accepted?'Share accepted by pool.':'Share rejected: '+esc(String(m.reason||''))));}
+  else if(m.type==='status'&&m.state==='error'){
+    mineMsg('Miner error: '+esc(String(m.error))+' — toggle off/on to retry.');}
+  else if(m.type==='status'&&m.state==='core-loading'){
+    mineStep(2,'▶');mineMsg('Pool connected. RandomX core: '+esc(String(m.detail||'')));}
+  else if(m.type==='status'&&m.state==='core-ready'){
+    coreReady=true;if(coreWatchdog){clearTimeout(coreWatchdog);coreWatchdog=null;}
+    mineStep(2,'✓');mineStep(4,'▶');
+    mineMsg('RandomX core ready in '+Math.round(m.ms/1000)+'s — mining, first hashes coming…');}
+  else if(m.type==='status'&&m.state==='job'){
+    mineStep(3,'✓');
+    if(!coreReady)mineMsg('Pool connected, job at height '+m.height+
+      ' ('+(m.mode||mineMode)+'). RandomX core warming up (256MB cache, TV can take ~2 min)…');}}
+async function probeWasm(){
+  try{if(typeof WebAssembly==='undefined'||!WebAssembly.validate)return false;
+    const bytes=new Uint8Array([0,97,115,109,1,0,0,0]);
+    if(!WebAssembly.validate(bytes))return false;
+    await WebAssembly.instantiate(bytes,{});return true;}catch(e){return false;}}
+function armCoreWatchdog(){
+  if(coreWatchdog)clearTimeout(coreWatchdog);
+  coreWatchdog=setTimeout(function(){if(secureOn&&!coreReady)
+    mineMsg('RandomX core did not finish in 3 minutes — this device may not have 256MB free for the light cache. Toggle off/on to retry, or mine from Xbox/Fire Stick/phone/PC. Light-client presence still counts this screen.');},180000);}
+function startWorkerMiner(addr,stage){
+  // stage 0: /miner worker file. stage 1: Blob worker (some TV browsers
+  // block worker scripts by path/CSP but allow blob:). Then main thread.
+  return new Promise(function(resolve){
+    let settled=false,gotMsg=false;
+    const fail=function(why){if(settled)return;settled=true;
+      if(minerWorker){try{minerWorker.terminate();}catch(e){}minerWorker=null;}
+      resolve(why);};
+    const launch=function(url,isBlob){
+      let w;try{w=new Worker(url);}catch(e){fail('ctor');return;}
+      minerWorker=w;mineEngine=isBlob?'Blob worker':'worker';
+      w.onmessage=function(ev){gotMsg=true;handleMineMsg(ev.data,addr);};
+      w.onerror=function(){if(!gotMsg)fail('load');
+        else mineMsg('Miner worker error — toggle off/on to retry.');};
+      armCoreWatchdog();
+      const proto=location.protocol==='https:'?'wss://':'ws://';
+      try{w.postMessage({type:'start',wsUrl:proto+location.host+'/pool',
+        address:addr,mode:mineMode});}catch(e){fail('post');return;}
+      // No error within 4s = worker accepted; core/pool errors report via msg.
+      setTimeout(function(){if(!settled){settled=true;resolve('ok');}},4000);};
+    if(stage===0){launch('/miner/kat-miner-worker.js',false);return;}
+    fetch('/miner/kat-miner-worker.js').then(r=>{if(!r.ok)throw new Error(r.status);return r.text();})
+      .then(txt=>{txt=txt.replace("importScripts('kat-randomx.js')",
+          "importScripts('"+location.origin+"/miner/kat-randomx.js')");
+        const url=URL.createObjectURL(new Blob([txt],{type:'text/javascript'}));
+        launch(url,true);setTimeout(()=>{try{URL.revokeObjectURL(url);}catch(e){}},10000);})
+      .catch(()=>fail('fetch'));});}
+// Main-thread fallback: WASM present, Worker missing/blocked (Samsung TV).
+// Same pool protocol + same KatRandomX core as the worker, but ONE hash
+// per chunk with a 40ms yield — low-power, UI stays usable, hashrate is
+// measured from completed hashes only. Payout addr captured at start;
+// idle-lock does not stop it and cannot change payout.
+function startMainThreadMiner(addr){
+  mineEngine='main-thread low-power (no Worker)';
+  const state={running:true,ws:null,ping:null,job:null,M:null,coreKey:null,
+    stop:function(){state.running=false;state.job=null;
+      if(state.ping)clearInterval(state.ping);
+      if(state.ws)try{state.ws.close();}catch(e){}}};
+  minerMain=state;armCoreWatchdog();
+  const hexToBytes=h=>new Uint8Array(h.match(/../g).map(x=>parseInt(x,16)));
+  const loadCoreScript=()=>new Promise((res,rej)=>{
+    if(typeof KatRandomX!=='undefined')return res();
+    const sc=document.createElement('script');sc.src='/miner/kat-randomx.js';
+    sc.onload=()=>res();sc.onerror=()=>rej(new Error('kat-randomx.js failed to load'));
+    document.head.appendChild(sc);});
+  async function ensureCore(powKeyHex){
+    if(state.M&&state.coreKey===powKeyHex)return;
+    const t0=Date.now();
+    handleMineMsg({type:'status',state:'core-loading',
+      detail:'loading RandomX WASM on main thread + 256MB light cache (slow on TV, up to ~2 min; screen may pause briefly per hash)'},addr);
+    await loadCoreScript();
+    if(!state.M)state.M=await KatRandomX({locateFile:f=>'/miner/'+f});
+    const key=hexToBytes(powKeyHex),M=state.M;
+    const kp=M._malloc(key.length);M.HEAPU8.set(key,kp);
+    const rc=M._kat_rx_init(kp,key.length);M._free(kp);
+    if(rc!==0)throw new Error('RandomX cache init failed rc='+rc+
+      ' — device may not have 256MB free for the light cache');
+    state.coreKey=powKeyHex;
+    handleMineMsg({type:'status',state:'core-ready',ms:Date.now()-t0},addr);}
+  function mineOne(job){
+    const M=state.M,header=hexToBytes(job.header_hex);
+    const target=hexToBytes(String(job.share_target).replace(/^0x/,'').padStart(64,'0'));
+    const hp=M._malloc(80),tp=M._malloc(32),fp=M._malloc(4),fh=M._malloc(32);
+    M.HEAPU8.set(header,hp);M.HEAPU8.set(target,tp);
+    const tried=M._kat_rx_mine(hp,tp,state.nonce,1,fp,fh);
+    const foundNonce=new DataView(M.HEAPU8.buffer,fp,4).getUint32(0,true);
+    M._free(hp);M._free(tp);M._free(fp);M._free(fh);
+    return{tried:tried,foundNonce:foundNonce};}
+  function connect(){
+    if(!state.running)return;
+    const proto=location.protocol==='https:'?'wss://':'ws://';
+    const ws=new WebSocket(proto+location.host+'/pool');state.ws=ws;
+    ws.onopen=()=>{ws.send(JSON.stringify({type:'hello',address:addr,worker:'browser-mainthread',mode:mineMode}));
+      if(state.ping)clearInterval(state.ping);
+      state.ping=setInterval(()=>{try{ws.send(JSON.stringify({type:'ping'}));}catch(e){}},25000);};
+    ws.onmessage=async ev=>{
+      let m;try{m=JSON.parse(ev.data);}catch(e){return;}
+      if(m.type==='job'){state.job=m;
+        handleMineMsg({type:'status',state:'job',height:m.height,mode:m.mode||mineMode},addr);
+        try{await ensureCore(m.pow_key_hex);}catch(err){
+          handleMineMsg({type:'status',state:'error',error:'RandomX core failed: '+
+            (err&&err.message||err)+' — toggle off/on to retry; low-RAM TVs may not fit the 256MB cache'},addr);return;}
+        state.nonce=Math.floor(Math.random()*0x7fffffff);
+        let hashes=0;const t0=Date.now();let lastReport=t0;
+        while(state.running&&state.job===m){
+          const r=mineOne(m);hashes+=Math.abs(r.tried);state.nonce+=Math.abs(r.tried)||1;
+          if(r.tried>0){ws.send(JSON.stringify({type:'submit',job_id:m.job_id,
+              nonce:r.foundNonce,ntime:m.curtime}));break;}
+          const now=Date.now();
+          if(now-lastReport>=2000){lastReport=now;
+            handleMineMsg({type:'hashrate',hs:hashes/((now-t0)/1000),hashes:hashes},addr);}
+          await new Promise(r2=>setTimeout(r2,40)); // yield: remote/UI/thermal
+        }
+      }else if(m.type==='share'||m.type==='block'){
+        handleMineMsg({type:'share',accepted:m.accepted,block:m.type==='block',reason:m.reason},addr);
+        if(state.running)ws.send(JSON.stringify({type:'getjob'}));
+      }else if(m.type==='error')
+        handleMineMsg({type:'status',state:'error',error:m.error},addr);};
+    ws.onerror=()=>handleMineMsg({type:'status',state:'error',error:'pool connection failed'},addr);
+    ws.onclose=()=>{if(state.ping)clearInterval(state.ping);
+      if(state.running){state.job=null;setTimeout(connect,3000);}};}
+  connect();}
+async function startMine(addr){
+  const btn=document.getElementById('securetoggle');
+  const hasWasm=await probeWasm();
+  const hasWorker=typeof Worker!=='undefined';
+  if(!secureOn)return; // toggled off while probing
+  if(!hasWasm){
+    mineStep(1,'✗');[2,3,4].forEach(n=>mineStep(n,''));
+    // Honest assessment: no pure-JS RandomX fallback is shipped. RandomX
+    // needs a 256MB cache + Argon2/AES program rounds; a JS-only port
+    // would be orders of magnitude slower, likely freeze/OOM a TV browser,
+    // and any hashrate shown would be theatre. Don't fake it.
+    mineMsg('This TV browser has <b>no WebAssembly</b> (Worker: '+(hasWorker?'present':'absent')+
+      '), so it cannot run the RandomX miner core. A pure-JS RandomX would need the 256MB cache + Argon2/AES rounds — on a TV it would freeze/run out of memory, so we will not fake a hashrate.<br>'+
+      'This screen still helps: paired watch-only + light-client presence counts it, and lock keeps balances hidden. Mine from Xbox Edge, Fire Stick/Chromecast browser, phone, PC, or the portable-drive app. If a Samsung firmware/browser update adds WebAssembly, hard-refresh this page and retry.');
+    secureOn=false;if(btn)btn.textContent='Help secure KAT: OFF';return;}
+  mineStep(1,'✓');mineStep(2,'▶');mineStep(3,'▶');mineStep(4,'');
+  if(hasWorker){
+    mineMsg('Device check ✓ WebAssembly + Worker. '+(mineMode==='pool'?'Pool':'Solo')+
+      ' mining starting… payout <b>'+esc(addr)+'</b>.');
+    let r=await startWorkerMiner(addr,0);
+    if(!secureOn){stopMiner();return;}
+    if(r!=='ok'){mineMsg('Worker script blocked on this browser — trying Blob worker…');
+      r=await startWorkerMiner(addr,1);}
+    if(!secureOn){stopMiner();return;}
+    if(r==='ok')return;
+    mineMsg('Workers blocked on this browser — switching to main-thread low-power mining (1 hash per chunk, yields to the remote/UI). Payout unchanged: <b>'+esc(addr)+'</b>.');
+  }else{
+    mineMsg('Device check ✓ WebAssembly, ✗ Worker — main-thread low-power mining (1 hash per chunk, 40ms yield; screen may pause briefly per hash). Payout <b>'+esc(addr)+'</b>. Keep this tab open; idle-lock keeps mining and cannot change payout.');
+  }
+  startMainThreadMiner(addr);}
 function toggleMine(){
+  if(typeof guardLocked==='function'&&guardLocked())return;
   secureOn=!secureOn;
   const btn=document.getElementById('securetoggle');
   if(btn)btn.textContent='Help secure KAT: '+(secureOn?'ON':'OFF');
-  if(!secureOn){mineMsg('Off. Nothing is mining.');
-    if(minerWorker){try{minerWorker.postMessage({type:'stop'});}catch(e){}
-      minerWorker.terminate();minerWorker=null;}
-    if(coreWatchdog){clearTimeout(coreWatchdog);coreWatchdog=null;}coreReady=false;
+  if(!secureOn){mineMsg('Off. Nothing is mining.');stopMiner();
     [1,2,3,4].forEach(n=>mineStep(n,''));return;}
-  if(typeof WebAssembly==='undefined'||typeof Worker==='undefined'){
-    mineStep(1,'✗');[2,3,4].forEach(n=>mineStep(n,''));
-    mineMsg('This browser cannot mine (no WebAssembly/Worker).<br>It still helps: light-client presence counts this screen. Mine from Xbox Edge, Fire Stick/Chromecast app, phone or PC.');
-    secureOn=false;if(btn)btn.textContent='Help secure KAT: OFF';return;}
   const addr=minePayoutAddr();
   if(!addr){secureOn=false;if(btn)btn.textContent='Help secure KAT: OFF';
     mineMsg('Create/import a wallet first, or pair your phone by QR — mining pays your wallet address (pool credit, or solo block reward direct).');return;}
   if(!lightOn)startLight();
-  mineStep(1,'✓');mineStep(2,'▶');mineStep(3,'▶');mineStep(4,'');
-  mineMsg((mineMode==='pool'?'Pool':'Solo')+' mining starting… payout address <b>'+
-    esc(addr)+'</b>. Loading RandomX core + connecting.');
-  try{
-    minerWorker=new Worker('/miner/kat-miner-worker.js');
-    minerWorker.onmessage=function(ev){const m=ev.data;
-      if(m.type==='hashrate'){mineStep(2,'✓');mineStep(3,'✓');mineStep(4,'▶');
-        mineMsg('Mining '+(mineMode==='pool'?'pool (1% fee, payout at 0.1 KAT)':'solo')+
-          ' to <b>'+esc(addr)+'</b> · measured '+m.hs.toFixed(2)+' H/s ('+m.hashes+' hashes). Participation mining.');}
-      else if(m.type==='share'){mineMsg(m.block?
-        (mineMode==='pool'?'✓ BLOCK FOUND — PPLNS credit split, payout at 0.1 KAT.':
-         '✓ BLOCK FOUND — reward pays your address directly.'):
-        (m.accepted?'Share accepted by pool.':'Share rejected: '+esc(String(m.reason||''))));}
-      else if(m.type==='status'&&m.state==='error'){
-        mineMsg('Miner error: '+esc(String(m.error))+' — toggle off/on to retry.');}
-      else if(m.type==='status'&&m.state==='core-loading'){
-        mineStep(2,'▶');mineMsg('Pool connected. RandomX core: '+esc(String(m.detail||'')));}
-      else if(m.type==='status'&&m.state==='core-ready'){
-        coreReady=true;if(coreWatchdog){clearTimeout(coreWatchdog);coreWatchdog=null;}
-        mineStep(2,'✓');mineStep(4,'▶');
-        mineMsg('RandomX core ready in '+Math.round(m.ms/1000)+'s — mining, first hashes coming…');}
-      else if(m.type==='status'&&m.state==='job'){
-        mineStep(3,'✓');
-        if(!coreReady)mineMsg('Pool connected, job at height '+m.height+
-          ' ('+(m.mode||mineMode)+'). RandomX core warming up (256MB cache, TV can take ~2 min)…');}};
-    minerWorker.onerror=function(){mineMsg('Miner worker failed to load — core files unreachable.');};
-    if(coreWatchdog)clearTimeout(coreWatchdog);
-    coreWatchdog=setTimeout(function(){if(secureOn&&!coreReady)
-      mineMsg('RandomX core did not finish in 3 minutes — this device may not have 256MB free for the light cache. Toggle off/on to retry, or mine from Xbox/Fire Stick/phone/PC. Light-client presence still counts this screen.');},180000);
-    const proto=location.protocol==='https:'?'wss://':'ws://';
-    minerWorker.postMessage({type:'start',wsUrl:proto+location.host+'/pool',
-      address:addr,mode:mineMode});
-  }catch(e){mineMsg('Miner failed to start: '+esc(e.message));
-    secureOn=false;if(btn)btn.textContent='Help secure KAT: OFF';}}
+  mineMsg('Checking this device (WebAssembly / Worker)…');
+  startMine(addr).catch(function(e){mineMsg('Miner failed to start: '+esc(e&&e.message||e));
+    secureOn=false;const b=document.getElementById('securetoggle');
+    if(b)b.textContent='Help secure KAT: OFF';stopMiner();});}
 
 let activeTab=null;
 const TABS=[['wallet','👛 Wallet'],['pair','▦ Pair / QR'],['light','🛰 Light Node'],
