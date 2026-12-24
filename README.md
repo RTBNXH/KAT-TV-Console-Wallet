@@ -48,7 +48,26 @@ with collapsible sections inside each.
   warmup can take ~2 minutes on TV-class hardware before hashrate shows.
   Mining a TV/console is for participation and fun — testnet only.
 - **Settings** — address type, auto-lock timer, hide balances, re-derive /
-  scan accounts (coin 3001' first, legacy 1' scan for old wallets).
+  scan accounts (coin 3001' first, legacy 1' scan for old wallets), and
+  **console node storage allocation** (below).
+
+## Console node storage allocation (prototype)
+
+Settings → **💾 Console node storage allocation**: pick how much of this
+browser's storage KAT may use — slider + presets **1 / 5 / 10 / 25 / 50 GB**
++ custom GB. The page probes the real browser quota
+(`navigator.storage.estimate`), OPFS and IndexedDB availability, and
+persistent-storage status, then says plainly whether your allocation fits.
+Mode: **Pruned** (recommended; headers + UTXO set + recent blocks) or
+**Archival** (every block), **txindex off by default**.
+
+Honest limits: this is a storage **cap** for a future pruned validation
+node — it is **not yet a full consensus node** (WASM katd validation has
+not shipped; a browser tab takes no inbound P2P and stops when closed; a
+web page cannot claim console game-drive space, only its site quota). A
+native console full-node app needs Sony/Microsoft developer + store
+approval. Full node today = the portable-drive edition. Design:
+`docs/CONSOLE-FULL-NODE-STORAGE-DESIGN-2026-12-23.md`.
 
 ## Security — walk-away safe
 
