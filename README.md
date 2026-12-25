@@ -14,8 +14,10 @@ the keys; the TV/console screen is watch-only and can never sign alone.
 ## Beginner start (2 minutes)
 
 1. On the TV / console / desktop browser, open
-   **https://gateway.8ie8ieengine.xyz/wallet**
-   (big-screen dashboard: **https://gateway.8ie8ieengine.xyz/tv**).
+   **https://8ie8ieengine.xyz/tv.html** (live big-screen page, paired
+   Wallet-first, 8IE8IE Engine tab embedded, send = phone-approval relay —
+   the TV never holds keys/signs). Gateway `/tv` + `/wallet` still serve
+   older pages pending parity deploy.
 2. A **QR code + 6-digit code** shows on screen automatically.
 3. Scan the QR with your **phone camera** (or type the 6-digit code in the
    phone wallet) and approve on the phone.
@@ -97,6 +99,10 @@ approval. Full node today = the portable-drive edition. Design:
 
 ## What's in this repo
 
+- `wallet/tv.html` — the live big-screen page served at
+  `8ie8ieengine.xyz/tv.html` (87,936 B, sha256 `db77dd50…e869`, verified
+  byte-identical to live 2026-12-25): Pair/QR + Settings sub-tabs, paired
+  opens Wallet first, Engine tab, phone-approval send relay.
 - `wallet/wallet.html` — the complete single-file wallet/light-node/miner
   page served at `gateway.8ie8ieengine.xyz/wallet` (QR show + camera scan
   with bundled jsQR fallback, tabs, SegWit/Taproot, security lock, phone
@@ -106,7 +112,7 @@ approval. Full node today = the portable-drive edition. Design:
 - `docs/DEPLOY-HISTORY-2026-12-23.md` — build/deploy record with hashes.
 - `SHA256.txt` — file hashes for verification.
 
-Honest scope: the `/tv` dashboard page, pair-relay server (`relay.py`),
+Honest scope: the pair-relay server (`relay.py`),
 pool server, and `/miner/kat-miner-worker.js` currently run on the KAT
 testnet anchor and their server source is not in this package yet — the
 API contract they implement is documented in `docs/API.md`, and the wallet
