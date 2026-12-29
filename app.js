@@ -4,6 +4,7 @@
 // deliberately no seed/private-key/password field and no signing code here.
 import { createPairing, satToKat, isTkatAddress } from './lib/pairing.mjs';
 import { qrSvg } from './lib/qr.js';
+import { probeAll, formatRow } from './lib/gateway-list.mjs';
 
 const GW = 'https://gateway.8ie8ieengine.xyz';
 const $ = (s, r = document) => r.querySelector(s);
@@ -13,6 +14,7 @@ const pairing = createPairing({ gw: GW, fetchFn: fetch.bind(window),
   storage: localStorage });
 let address = '', addresses = {}, balanceSat = null, chain = null;
 let section = 'overview', pollTimer = null, reqTimer = null;
+let gatewayState = null; // display-only gateway1/2/3 cross-check
 
 const contacts = {
   get list(){ try{return JSON.parse(localStorage.getItem('kat-tv-contacts'))||[]}catch{return[]} },
@@ -109,6 +111,12 @@ async function refresh(){
     $('#sync').textContent = pairing.isPaired
       ? 'Paired · watch-only · light client via gateway' : 'Not paired';
   }catch{ $('#sync').textContent = 'Gateway unreachable — check connection'; }
+  // Display-only: list gateway1/2/3 + disagreement warning. Pairing,
+  // balance and send-request source stay gateway1 unchanged.
+  try{
+    gatewayState = await probeAll(fetch.bind(window));
+    if (gatewayState.warning) $('#sync').textContent = gatewayState.warning;
+  }catch{ /* keep footer text; Node tab shows last state */ }
   if (pairing.isPaired && address){
     try{
       const d = await gw('/address/' + encodeURIComponent(address));
@@ -198,7 +206,7 @@ function renderSend(){
   <label>Contact (optional)<select id="contact"><option value="">— manual address —</option>${opts}</select></label>
   <label>Destination tkat1… address<input id="dest" autocomplete="off"></label>
   <label>Amount (testnet KAT)<input id="amt" inputmode="decimal" placeholder="1.0"></label>
-  <label>Fee rate (sat/vB)<input id="fee" inputmode="decimal" value="1"></label>
+  <label>Fee rate (Katoshi/vB)<input id="fee" inputmode="decimal" value="1"></label>
   <button class="btn" id="send">Request phone approval</button>
   <button class="btn alt" id="cancelreq" style="display:none">Cancel request</button>
   <div id="msg"></div>`;
@@ -212,7 +220,8 @@ function renderSend(){
     const msg = t => $('#msg').innerHTML = `<p>${esc(t)}</p>`;
     if (!isTkatAddress(dest)) return msg('Enter a valid tkat1 destination (phone verifies checksum).');
     if (!(amt > 0)) return msg('Enter an amount above 0.');
-    if (!confirm(`Ask phone to send ${amt} testnet KAT to\n${dest}\nFee rate ${feeRate} sat/vB?`)) return;
+    if (!confirm(`Ask phone to send ${amt} testnet KAT to\n${dest}\nFee rate ${feeRate} Katoshi/vB?`)) return;
+    // detail is a phone-visible wire string; unit text kept until phone parsing confirmed.
     const detail = `Send ${amt} tKAT to ${dest} feeRate ${feeRate}sat/vB from ${address}`;
     try{
       msg('Sending approval request to your paired phone…');
@@ -292,6 +301,16 @@ function renderNode(rerender=true){
     <div class="card stat"><span class="lbl">Mempool tx</span><b>${esc(c.mempoolTx??c.mempool??'—')}</b></div>
     <div class="card stat"><span class="lbl">Inscriptions</span><b>${esc(c.inscriptionCount??c.inscriptions??'—')}</b></div>
   </div>
+  <div class="card"><b>Gateways</b> (testnet, display only — pairing,
+  balance and send requests still use gateway1)
+  ${gatewayState ? (gatewayState.warning
+    ? `<p class="gwwarn">${esc(gatewayState.warning)}</p>`
+    : `<p>${esc(gatewayState.summary || '')}</p>`) +
+    gatewayState.probes.map(p =>
+      `<p class="gwlist">${esc(formatRow(p))}</p>`).join('')
+    : '<p>Checking gateway1/2/3…</p>'}
+  <p class="lbl">1 KAT = 100,000,000 Katoshi (display unit only).
+  RAK gateway2/3 indexers are DEGRADED PARITY — partial, not complete.</p></div>
   <div class="card">This TV/console is a <b>light client</b>: it reads chain
   state from the KAT gateway and is not a P2P peer — it does not relay or
   validate blocks, and light screens do not keep the chain up alone.
