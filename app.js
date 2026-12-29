@@ -5,6 +5,7 @@
 import { createPairing, satToKat, isTkatAddress } from './lib/pairing.mjs';
 import { qrSvg } from './lib/qr.js';
 import { probeAll, formatRow } from './lib/gateway-list.mjs';
+import { checkForUpdate, skipVersion, remindLater } from './lib/update-manifest.mjs';
 
 const GW = 'https://gateway.8ie8ieengine.xyz';
 const $ = (s, r = document) => r.querySelector(s);
@@ -357,4 +358,37 @@ header(); refresh();
     }
   }
   enterGate();
+})();
+
+// ---- KAT-2026-071 signed update refresh notice (banner only) ----
+// Watch-only: never downloads/installs/refreshes by itself, never asks for a
+// seed. Unconfigured (empty URL/key, the shipped default until Ivan pins the
+// release key) or offline => silent, no banner, no network call.
+const TV_VERSION = '0.1.0'; // bump per TV release; compared to manifest
+const UPDATE_CFG = Object.assign({ manifestUrl: '', trustedPubkeyHex: '',
+  channel: 'stable' }, window.KAT_UPDATE_CONFIG || {});
+(async () => {
+  let state = {};
+  try { state = JSON.parse(localStorage.getItem('kat-tv-update-state')) || {}; } catch {}
+  const save = st => { try {
+    localStorage.setItem('kat-tv-update-state', JSON.stringify(st)); } catch {} };
+  const r = await checkForUpdate({ ...UPDATE_CFG, state,
+    currentVersion: TV_VERSION, surface: 'tv', network: 'kat-testnet' });
+  save(r.state || state);
+  if (!r.notify) return;
+  const bar = $('#update-banner');
+  bar.className = r.consensusCritical ? 'consensus' : '';
+  const msg = document.createElement('span');
+  msg.textContent = `Update available: v${r.currentVersion} → v${r.availableVersion}` +
+    (r.consensusCritical ? ' — CONSENSUS release, review carefully' : '') +
+    `. ${r.releaseNotes} Rollback: v${r.rollbackVersion}. ` +
+    'Approve on your phone/desktop, then refresh this screen. ' +
+    'Nothing installs automatically.';
+  bar.append(msg);
+  const mk = (label, fn) => { const b = document.createElement('button');
+    b.textContent = label; b.onclick = () => { save(fn(r.state || state));
+      bar.hidden = true; }; bar.append(b); return b; };
+  mk('Remind me later', st => remindLater(st));
+  mk('Skip this version', st => skipVersion(st, r.availableVersion));
+  bar.hidden = false;
 })();
