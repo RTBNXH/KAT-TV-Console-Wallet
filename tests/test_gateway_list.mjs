@@ -1,11 +1,15 @@
 // Offline mock tests for gateway-list.mjs — no network, no keys.
 // Run: node tests/test_gateway_list.mjs
 import assert from 'node:assert';
-import { GATEWAYS, GENESIS, probeAll, formatRow, authorizeValueAction, witnessSignedPayload } from '../lib/gateway-list.mjs';
+import { GATEWAYS, GENESIS, probeAll, formatRow, authorizeValueAction, witnessSignedPayload, evaluatePeerDiversity, BOOTSTRAP_SEEDS, DNS_SEED_PLAN } from '../lib/gateway-list.mjs';
 
 const HASH = 'aa'.repeat(32);
+const DIVERSITY_OK = { v: 1, total: 3, inbound: 1, outbound: 2,
+  distinctGroups: 3, largestGroup: 1, asnKnown: false, distinctAsns: null,
+  seedSources: 1, verdict: 'ok' };
 function status(over = {}) {
   return { chain: 'test', genesisHash: GENESIS, height: 4676, bestHash: HASH, peers: 3,
+    peerDiversity: { ...DIVERSITY_OK },
     indexerHeight: 4676, indexerLag: 0, inscriptions: 944, ...over };
 }
 function witness(gw, over = {}) {
@@ -177,4 +181,24 @@ assert.equal(s.valueAuthorized, false);
 s = await signedGateways(false, 4677); // gap 1, no ancestry proof
 assert.equal(s.valueAuthorized, false);
 
-console.log('gateway-list mock tests: 10/10 PASS');
+// Phase 2 eclipse gate: single-/16 eclipse + missing diversity block.
+const ecl = { ...DIVERSITY_OK, total: 8, inbound: 0, outbound: 8,
+  distinctGroups: 1, largestGroup: 8 };
+s = await signedGateways();
+s.probes[0].peerDiversity = ecl;
+s = { ...s, valueAuthorized: authorizeValueAction(s.probes).allowed,
+      valueBlockReason: authorizeValueAction(s.probes).reason };
+assert.equal(s.valueAuthorized, false);
+assert.match(s.valueBlockReason, /peer diversity ECLIPSE-RISK/);
+s = await signedGateways();
+delete s.probes[1].peerDiversity;
+s = { ...s, valueAuthorized: authorizeValueAction(s.probes).allowed,
+      valueBlockReason: authorizeValueAction(s.probes).reason };
+assert.equal(s.valueAuthorized, false);
+assert.match(s.valueBlockReason, /peer diversity UNKNOWN/);
+assert.equal(evaluatePeerDiversity(DIVERSITY_OK).verdict, 'ok');
+assert.equal(DNS_SEED_PLAN.live, false);
+assert.ok(BOOTSTRAP_SEEDS.filter((e) => /gateway[23]\./.test(e.host))
+  .every((e) => e.kind !== 'p2p'));
+
+console.log('gateway-list mock tests: 10/10 + eclipse gate PASS');
