@@ -700,6 +700,62 @@ function bech32Valid(addr){
   var pm=polymod(vals.concat(data));
   return pm===1||pm===0x2bc830a3; /* bech32 / bech32m */
 }
+
+/* Value gate (KAT-2026-011/022): same rules as lib/gateway-list.mjs.
+   A send request proceeds only on a fresh probe: primary + both RAK
+   secondaries strict chain/genesis/height/hash, both Ed25519 witnesses
+   VERIFIED and bound exactly to status + primary. UNVERIFIED,
+   fetch-fail, stale, malformed or disagreement blocks. Watch-only. */
+function katValueGate(cb){
+  var GEN='00000000099973128de7aa365e79c0ef1493fd8f1e7ece02b0d7e3ed18f4d878';
+  var G=[{id:'gateway1',base:'https://gateway.8ie8ieengine.xyz',pk:null},
+    {id:'gateway2',base:'https://gateway2.8ie8ieengine.xyz',pk:'de61b69009e0e3f63ff15b90df22b7123809be73f6abbbaa4560f1370a4d8433'},
+    {id:'gateway3',base:'https://gateway3.8ie8ieengine.xyz',pk:'2892389f35abb4155dd6484aef5769717d84e735661a14166df53c9520164992'}];
+  var isH=function(v){return Number.isSafeInteger(v)&&v>=0;};
+  var isHash=function(v){return typeof v==='string'&&/^[0-9a-f]{64}$/i.test(v);};
+  function canon(v){if(v===null||typeof v!=='object')return JSON.stringify(v);
+    if(Array.isArray(v))return '['+v.map(canon).join(',')+']';
+    return '{'+Object.keys(v).sort().map(function(k){return JSON.stringify(k)+':'+canon(v[k]);}).join(',')+'}';}
+  function get(u){return fetch(u,{credentials:'omit',referrerPolicy:'no-referrer'}).then(function(r){
+    if(!r.ok)throw new Error('http '+r.status);return r.json();});}
+  function probe(g){
+    return get(g.base+'/status').then(function(st){
+      if(!st||st.chain!=='test'||st.genesisHash!==GEN||!isH(st.height)||!isHash(st.bestHash))
+        throw new Error(g.id+' status malformed');
+      var row={id:g.id,height:st.height,bestHash:st.bestHash.toLowerCase(),wit:null};
+      if(!g.pk)return row;
+      return get(g.base+'/witness').then(function(w){
+        var now=Math.floor(Date.now()/1000);
+        if(!w||w.chain!=='test'||w.genesisHash!==GEN||w.gateway!==g.id||w.pubkey!==g.pk
+          ||!isH(w.height)||!isHash(w.bestHash)||typeof w.sig!=='string'
+          ||typeof w.expiresAt!=='number'||typeof w.observedAt!=='number'
+          ||w.expiresAt<=now||now-w.observedAt>180||w.observedAt>now+60
+          ||w.height!==row.height||w.bestHash.toLowerCase()!==row.bestHash)
+          throw new Error(g.id+' witness invalid/unbound/stale');
+        var subtle=window.crypto&&window.crypto.subtle;
+        if(!subtle||!subtle.importKey)throw new Error(g.id+' witness UNVERIFIED in this browser');
+        var pk=new Uint8Array(32);for(var i=0;i<32;i++)pk[i]=parseInt(g.pk.substr(i*2,2),16);
+        var sig;try{var bin=atob(w.sig);sig=new Uint8Array(bin.length);
+          for(var j=0;j<bin.length;j++)sig[j]=bin.charCodeAt(j);}catch(e){throw new Error(g.id+' witness sig malformed');}
+        if(sig.length!==64)throw new Error(g.id+' witness sig malformed');
+        var copy={};Object.keys(w).forEach(function(k){
+          if(k!=='sig'&&k!=='pubkey'&&k!=='sigAlg')copy[k]=w[k];});
+        return subtle.importKey('raw',pk,{name:'Ed25519'},false,['verify']).then(function(key){
+          return subtle.verify({name:'Ed25519'},key,sig,new TextEncoder().encode(canon(copy)));
+        },function(){throw new Error(g.id+' witness UNVERIFIED in this browser');})
+        .then(function(ok){if(!ok)throw new Error(g.id+' witness signature invalid');
+          row.wit=w;return row;});
+      });
+    });
+  }
+  Promise.all(G.map(probe)).then(function(rows){
+    for(var i=1;i<rows.length;i++)
+      if(rows[i].height!==rows[0].height||rows[i].bestHash!==rows[0].bestHash)
+        return cb('gateways disagree (height/hash != primary)');
+    cb(null);
+  },function(e){cb(String((e&&e.message)||e));});
+}
+
 var reqTimer=null,reqDeadline=0,reqCancelled=false;
 function sendReview(){
   var to=document.getElementById('sendto').value.replace(/^\s+|\s+$/g,'');
@@ -726,7 +782,12 @@ function requestSend(){
     reqSay('<b style="color:#f66">Amount + estimated fee exceeds balance.</b> Nothing sent.');return;}
   var detail=('Send '+r.amt+' tKAT to '+r.to+' fee~'+r.feeSat+'sat '+r.rate+'sat/vB').slice(0,200);
   reqCancelled=false;
-  reqSay('Sending approval request to your paired phone…');
+  reqSay('Verifying gateways (witness-bound) before asking your phone…');
+  katValueGate(function(gateErr){
+    if(reqCancelled)return;
+    if(gateErr){reqSay('<b style="color:#f66">Blocked — gateway check failed: '
+      +esc(gateErr)+'. Nothing requested, nothing signed, nothing sent.</b>');return;}
+    reqSay('Sending approval request to your paired phone…');
   req('POST','/api/pair/request',{session_id:S.session_id,token:S.tv_token,action:'send',detail:detail},null,function(st,d){
     if(reqCancelled)return;
     if(st!==200||!d||!d.id){
@@ -759,6 +820,7 @@ function requestSend(){
           '<br>Approve with password + sign on phone. Expires in '+Math.floor(left/60000)+':'+('0'+Math.floor(left/1000)%60).slice(-2)+'.');
       });
     },3000);
+  });
   });
 }
 (function(){

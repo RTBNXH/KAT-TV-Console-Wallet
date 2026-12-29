@@ -40,3 +40,7 @@ footer .hint{margin-left:auto;color:#888}
 .qrbox.small{padding:10px}
 .paircode{font-size:3.2em;font-weight:800;letter-spacing:.35em;margin:8px 0}
 #pairstatus{font-weight:600}
+
+/* Gateway list (display-only cross-check) */
+.gwlist{font-family:ui-monospace,Consolas,monospace;font-size:.92em;margin:10px 0;word-break:break-word}
+.gwwarn{background:#3a0d12;color:#ffb3ba;border:1px solid #e5484d;border-radius:6px;padding:14px 16px;font-weight:700}
