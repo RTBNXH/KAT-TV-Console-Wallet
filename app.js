@@ -14,7 +14,7 @@ const pairing = createPairing({ gw: GW, fetchFn: fetch.bind(window),
   storage: localStorage });
 let address = '', addresses = {}, balanceSat = null, chain = null;
 let section = 'overview', pollTimer = null, reqTimer = null;
-let gatewayState = null; // display-only gateway1/2/3 cross-check
+let gatewayState = null; // gateway1/2/3 cross-check + value gate (011/022)
 
 const contacts = {
   get list(){ try{return JSON.parse(localStorage.getItem('kat-tv-contacts'))||[]}catch{return[]} },
@@ -111,8 +111,8 @@ async function refresh(){
     $('#sync').textContent = pairing.isPaired
       ? 'Paired · watch-only · light client via gateway' : 'Not paired';
   }catch{ $('#sync').textContent = 'Gateway unreachable — check connection'; }
-  // Display-only: list gateway1/2/3 + disagreement warning. Pairing,
-  // balance and send-request source stay gateway1 unchanged.
+  // Gateway1/2/3 cross-check. Pairing/balance source stays gateway1;
+  // a send REQUEST additionally requires the fresh value gate below.
   try{
     gatewayState = await probeAll(fetch.bind(window));
     if (gatewayState.warning) $('#sync').textContent = gatewayState.warning;
@@ -220,6 +220,16 @@ function renderSend(){
     const msg = t => $('#msg').innerHTML = `<p>${esc(t)}</p>`;
     if (!isTkatAddress(dest)) return msg('Enter a valid tkat1 destination (phone verifies checksum).');
     if (!(amt > 0)) return msg('Enter an amount above 0.');
+    // Fresh re-probe immediately before the value action (never the
+    // 30s poll): UNVERIFIED/fetch-fail/stale/disagreement blocks the
+    // request; nothing is asked of the phone. TV stays watch-only.
+    msg('Verifying gateways (witness-bound) before asking your phone…');
+    try { gatewayState = await probeAll(fetch.bind(window)); }
+    catch { gatewayState = null; }
+    if (!gatewayState || !gatewayState.valueAuthorized)
+      return msg('Blocked — gateway check failed: '
+        + (gatewayState?.valueBlockReason || 'probe failed')
+        + '. Nothing requested, nothing signed, nothing sent.');
     if (!confirm(`Ask phone to send ${amt} testnet KAT to\n${dest}\nFee rate ${feeRate} Katoshi/vB?`)) return;
     // detail is a phone-visible wire string; unit text kept until phone parsing confirmed.
     const detail = `Send ${amt} tKAT to ${dest} feeRate ${feeRate}sat/vB from ${address}`;
@@ -301,8 +311,8 @@ function renderNode(rerender=true){
     <div class="card stat"><span class="lbl">Mempool tx</span><b>${esc(c.mempoolTx??c.mempool??'—')}</b></div>
     <div class="card stat"><span class="lbl">Inscriptions</span><b>${esc(c.inscriptionCount??c.inscriptions??'—')}</b></div>
   </div>
-  <div class="card"><b>Gateways</b> (testnet, display only — pairing,
-  balance and send requests still use gateway1)
+  <div class="card"><b>Gateways</b> (testnet — pairing/balance use gateway1;
+  send requests require both RAK witnesses VERIFIED and bound to it)
   ${gatewayState ? (gatewayState.warning
     ? `<p class="gwwarn">${esc(gatewayState.warning)}</p>`
     : `<p>${esc(gatewayState.summary || '')}</p>`) +
