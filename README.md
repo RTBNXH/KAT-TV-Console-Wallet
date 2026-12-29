@@ -83,3 +83,15 @@ repo. The only `tkat1…` address in code is the public Forge fee recipient
 ## License
 
 AGPLv3 (standing RTBNXH license), same as the KAT chain repo.
+
+<!-- Replace the "new big-screen wallet" wallet/send bullets with: -->
+- **Login = QR pairing (same as before):** the GUI opens on a pairing gate.
+  TV/console shows a QR code + 6-digit code; scan with your phone, approve
+  in the KAT wallet. Code is single-use, expires in 10 minutes, and can be
+  revoked any time (Disconnect phone). No seed, private key or wallet
+  password is ever typed or stored on the TV.
+- **Watch-only:** paired SegWit/Taproot addresses, balance, receive QR and
+  history on the big screen. **Send** creates a phone-approval request;
+  approval and signing happen on the phone only.
+- **Miner:** honest labels — stock PS4 browser is viewer-only; Xbox Edge
+  can run the opt-in browser miner; Pi miner payout address shown.
