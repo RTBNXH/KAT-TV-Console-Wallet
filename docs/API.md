@@ -1,8 +1,9 @@
 # Gateway API used by the TV/Console wallet
 
 Base: `https://gateway.8ie8ieengine.xyz` — KAT **testnet** (`chain=test`).
-All amounts testnet KAT, no value. The wallet page (`wallet/wallet.html`)
-is the reference client.
+All amounts testnet KAT, no value. The watch-only TV pages
+(`index.html`, `wallet/tv.html`) are the reference clients; signing
+happens on the paired phone, never on the TV.
 
 ## Chain / light node
 
