@@ -6,6 +6,7 @@ import { createPairing, satToKat, isTkatAddress } from './lib/pairing.mjs';
 import { qrSvg } from './lib/qr.js';
 import { probeAll, formatRow } from './lib/gateway-list.mjs';
 import { checkForUpdate, skipVersion, remindLater } from './lib/update-manifest.mjs';
+import { assertSendAllowed, buildAssetInventory, sendSelectorOptions } from './lib/assets.mjs';
 
 const GW = 'https://gateway.8ie8ieengine.xyz';
 const $ = (s, r = document) => r.querySelector(s);
@@ -13,7 +14,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pairing = createPairing({ gw: GW, fetchFn: fetch.bind(window),
   storage: localStorage });
-let address = '', addresses = {}, balanceSat = null, chain = null;
+let address = '', addresses = {}, balanceSat = null, chain = null, portfolio = null;
 let section = 'overview', pollTimer = null, reqTimer = null;
 let gatewayState = null; // gateway1/2/3 cross-check + value gate (011/022)
 
@@ -22,7 +23,7 @@ const contacts = {
   set list(v){ localStorage.setItem('kat-tv-contacts', JSON.stringify(v)) },
 };
 const SECTIONS = [
-  ['overview','⌂','Overview'],['send','➤','Send KAT'],
+  ['overview','⌂','Overview'],['send','➤','Send'],
   ['tx','☰','Transactions'],['contacts','👤','Contacts'],
   ['node','⬢','Node'],['miner','⛏','Miner']];
 $('#side').innerHTML = SECTIONS.map(([id,ico,label]) =>
@@ -121,6 +122,7 @@ async function refresh(){
   if (pairing.isPaired && address){
     try{
       const d = await gw('/address/' + encodeURIComponent(address));
+      portfolio = d;
       balanceSat = d.balanceSat ?? d.balance_sat ??
         (d.balanceKat != null ? Math.round(d.balanceKat*1e8) : null);
     }catch{ /* keep last */ }
@@ -180,6 +182,16 @@ function renderOverview(){
     <div class="card stat"><span class="lbl">Network</span>
       <b>KAT testnet</b>mainnet not live</div>
   </div>
+  <div class="card"><b>Assets</b><div class="grid">
+    ${buildAssetInventory(portfolio).map(c => `<div class="card stat">
+      <span class="lbl">${esc(c.label)}</span>
+      <b>${c.count==null?'UNKNOWN':esc(c.count)}</b>
+      <span>${esc(c.detail)}</span>
+      ${c.items.length?`<span>${c.items.slice(0,4).map(i=>esc(i.label)).join(' · ')}</span>`:''}
+      </div>`).join('')}
+  </div><p class="lbl">Protected UTXO assets (KATRUNES, Katordinals, KATLAS
+  plots, characters, domains) are never spent as plain KAT. UNKNOWN means
+  the gateway does not index that category here — not zero.</p></div>
   <div class="card"><b>Paired phone wallet</b>
     <p style="word-break:break-all">${esc(address)}</p>${other}
     <div class="qrbox small">${qrSvg(address,220)}</div>
@@ -201,9 +213,14 @@ function renderOverview(){
 function renderSend(){
   const opts = contacts.list.map(c =>
     `<option value="${esc(c.address)}">${esc(c.label)}</option>`).join('');
-  $('#panel').innerHTML = `<h2>Send KAT</h2>
+  $('#panel').innerHTML = `<h2>Send</h2>
   <div class="card">This screen cannot sign. Fill this in, then
-  <b>approve and sign on your paired phone</b>.</div>
+  <b>approve and sign on your paired phone</b>. Protected UTXO assets
+  (KATRUNES, Katordinals, KATLAS plots, characters, domains
+  .kat/.kom/.rom/.8ie) are never spent as plain KAT.</div>
+  <label>Asset<select id="asset">${sendSelectorOptions().map(o =>
+    `<option value="${o.value}">${esc(o.label)}${o.sendable?'':' — protected, phone-verified PSBT required'}</option>`).join('')}</select></label>
+  <label id="asset-item-row" hidden>Item<select id="asset-item"></select></label>
   <label>Contact (optional)<select id="contact"><option value="">— manual address —</option>${opts}</select></label>
   <label>Destination tkat1… address<input id="dest" autocomplete="off"></label>
   <label>Amount (testnet KAT)<input id="amt" inputmode="decimal" placeholder="1.0"></label>
@@ -212,10 +229,27 @@ function renderSend(){
   <button class="btn alt" id="cancelreq" style="display:none">Cancel request</button>
   <div id="msg"></div>`;
   $('#contact').onchange = e => { if (e.target.value) $('#dest').value = e.target.value; };
+  const assetSel = $('#asset');
+  const syncAsset = () => {
+    const card = buildAssetInventory(portfolio).find(c => c.id === assetSel.value);
+    const row = $('#asset-item-row'), item = $('#asset-item');
+    const items = card?.items || [];
+    row.hidden = !(assetSel.value !== 'kat' && items.length);
+    item.innerHTML = items.map(i =>
+      `<option value="${esc(i.id || i.label)}">${esc(i.label)}</option>`).join('');
+    $('#amt').closest('label').firstChild.textContent =
+      assetSel.value === 'katrunes' ? 'Amount (KatRunes) '
+      : assetSel.value === 'kat' ? 'Amount (testnet KAT) ' : 'Amount (1 item) ';
+  };
+  assetSel.onchange = syncAsset; syncAsset();
   $('#cancelreq').onclick = () => { clearInterval(reqTimer);
     $('#msg').innerHTML = '<p>Cancelled on this screen. If it still shows on your phone, reject it there. Nothing signed.</p>';
     $('#cancelreq').style.display='none'; };
   $('#send').onclick = async () => {
+    const asset = $('#asset').value;
+    const gate = assertSendAllowed(asset);
+    if (!gate.ok) return msg(gate.reason
+      + ' Ask on your paired phone instead — this TV stays watch-only.');
     const dest = $('#dest').value.trim(), amt = Number($('#amt').value);
     const feeRate = Number($('#fee').value) || 1;
     const msg = t => $('#msg').innerHTML = `<p>${esc(t)}</p>`;
@@ -231,9 +265,14 @@ function renderSend(){
       return msg('Blocked — gateway check failed: '
         + (gatewayState?.valueBlockReason || 'probe failed')
         + '. Nothing requested, nothing signed, nothing sent.');
-    if (!confirm(`Ask phone to send ${amt} testnet KAT to\n${dest}\nFee rate ${feeRate} Katoshi/vB?`)) return;
+    const item = $('#asset-item')?.value || '';
+    const what = asset === 'katrunes'
+      ? `${amt} KatRunes (${item || 'select on phone'})` : `${amt} testnet KAT`;
+    if (!confirm(`Ask phone to send ${what} to\n${dest}\nFee rate ${feeRate} Katoshi/vB?`)) return;
     // detail is a phone-visible wire string; unit text kept until phone parsing confirmed.
-    const detail = `Send ${amt} tKAT to ${dest} feeRate ${feeRate}sat/vB from ${address}`;
+    const detail = asset === 'katrunes'
+      ? `Send ${amt} KATRUNES ${item} to ${dest} feeRate ${feeRate}sat/vB from ${address}`
+      : `Send ${amt} tKAT to ${dest} feeRate ${feeRate}sat/vB from ${address}`;
     try{
       msg('Sending approval request to your paired phone…');
       const d = await pairing.requestSend(detail);
