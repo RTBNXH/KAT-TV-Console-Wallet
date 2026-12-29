@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KAT TV / Console Wallet — Testnet</title>
+<link rel="icon" href="assets/kat-emblem.svg">
+<link rel="stylesheet" href="styles.css"></head>
+<body>
+<div id="splash"><img src="assets/kat-logo.svg" alt="Killah Audio Tools KAT">
+<p>KAT TV / Console Wallet · TESTNET ONLY · mainnet not live, no market value</p></div>
+<header>
+ <img id="logo" src="assets/kat-logo.svg" alt="Killah Audio Tools KAT">
+ <div id="walletbox"><div class="lbl">Your wallet:</div>
+  <div id="address">No wallet yet — create or import in Overview</div>
+  <button id="copy" class="linkbtn">Copy address</button></div>
+ <div id="balancebox"><div class="lbl">Total balance</div>
+  <div id="balance">—</div><div class="lbl">testnet KAT</div></div>
+</header>
+<div id="layout">
+<nav id="side" aria-label="Wallet sections"></nav>
+<main id="panel" tabindex="-1"></main>
+</div>
+<footer><span id="sync">Wallet not synchronized</span>
+<span id="height">Top block height: —</span>
+<span id="clock"></span>
+<span class="hint">Remote: ↑ ↓ ← → move · Enter select · Back/Esc sidebar</span></footer>
+<script type="module" src="app.js"></script>
+</body></html>
