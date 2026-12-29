@@ -44,3 +44,11 @@ footer .hint{margin-left:auto;color:#888}
 /* Gateway list (display-only cross-check) */
 .gwlist{font-family:ui-monospace,Consolas,monospace;font-size:.92em;margin:10px 0;word-break:break-word}
 .gwwarn{background:#3a0d12;color:#ffb3ba;border:1px solid #e5484d;border-radius:6px;padding:14px 16px;font-weight:700}
+
+/* KAT-2026-071 update refresh banner (notice only, watch-only) */
+#update-banner{background:#12233a;color:#e8f4ff;border-bottom:2px solid #00c8ff;
+ padding:14px 20px;font-size:20px;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+#update-banner[hidden]{display:none}
+#update-banner.consensus{border-bottom-color:#ff2a3c;background:#2a1218}
+#update-banner button{font-size:18px;padding:8px 16px;cursor:pointer}
+#update-banner button:focus{outline:3px solid #00c8ff}
