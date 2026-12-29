@@ -35,6 +35,16 @@ their own repos.
 - **Node:** light-client status from the gateway (height/peers/mempool).
   Honest label: a TV browser is **not** a P2P peer and does not validate
   blocks. Full node = [KAT-Lite-Pi-Node](https://github.com/RTBNXH/KAT-Lite-Pi-Node).
+- **Assets + send selector (2026-12-29):** Overview shows inventory
+  cards for KAT, **KATRUNES** (display rename; internal/API `runes`
+  names and runestone encoding unchanged), Katordinals, KATLAS plots,
+  characters and domains (.kat/.kom/.rom/.8ie), with Katoshi display
+  (1 KAT = 100,000,000 Katoshi). Categories the gateway does not index
+  show **UNKNOWN**, never zero. Send offers the same selector: KAT and
+  KatRunes go to the paired phone for approval/signing; protected-UTXO
+  categories without a verified single-asset PSBT builder are blocked
+  fail-closed — never spent as plain KAT, never a fake transfer.
+- **Rare KATs (2026-12-29):** Rare Satoshis display as **Rare KATs** (unit Katoshi) — milestone moments are Rare KATs. API/internal aliases (`rare-sat`, `rareSats`, `/rare-sats`) are kept for compatibility; Rare KAT UTXOs stay protected, never spent as plain KAT.
 - **Miner:** honest labels — stock PS4 browser is viewer-only; Xbox Edge
   can run the opt-in browser miner; Pi miner payout address shown.
 

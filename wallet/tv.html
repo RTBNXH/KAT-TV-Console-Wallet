@@ -79,10 +79,11 @@ button:focus{outline:4px solid #f33}
 <div class="card"><h2>Receive</h2><div id="recvqr"></div>
 <p class="dim">Scan to pay this watch address (testnet tkat1 only). Confirm the full address on the sending device.</p></div>
 <div class="card"><h2>Send · phone approval</h2>
-<p class="dim">This screen only creates the request. Your phone shows amount/address/fee, you approve with password and sign there. TV never sees keys, seed, or password.</p>
+<p class="dim">This screen only creates the request. Your phone shows amount/address/fee, you approve with password and sign there. TV never sees keys, seed, or password. Protected UTXO assets (KATRUNES, Katordinals, KATLAS plots, characters, domains .kat/.kom/.rom/.8ie) are never spent as plain KAT.</p>
+<label>Asset<select id="sendasset"><option value="kat" selected>KAT (testnet)</option><option value="katrunes">KATRUNES</option><option value="katordinals">Katordinals — protected, phone-verified PSBT required</option><option value="katlas">KATLAS plots — protected, phone-verified PSBT required</option><option value="characters">Characters — protected, phone-verified PSBT required</option><option value="domains">Domains (.kat/.kom/.rom/.8ie) — protected, phone-verified PSBT required</option></select></label>
 <label>To address (tkat1…)<input id="sendto" autocomplete="off" spellcheck="false" placeholder="tkat1p…"></label>
 <label>Amount (tKAT)<input id="sendamt" inputmode="decimal" autocomplete="off" placeholder="0.00"></label>
-<label>Fee rate<select id="sendfee"><option value="1">Economy · 1 sat/vB</option><option value="2" selected>Normal · 2 sat/vB</option><option value="5">Fast · 5 sat/vB</option></select></label>
+<label>Fee rate<select id="sendfee"><option value="1">Economy · 1 Katoshi/vB</option><option value="2" selected>Normal · 2 Katoshi/vB</option><option value="5">Fast · 5 Katoshi/vB</option></select></label>
 <p class="reqstate" id="sendreview"></p>
 <button id="sendreq">Request phone approval</button>
 <button id="sendcancel" style="display:none">Cancel request</button>
@@ -95,11 +96,11 @@ button:focus{outline:4px solid #f33}
 
 <div class="mainpanel" id="main-engine">
 <h2 style="color:#0ff">8IE8IE Engine</h2>
-<p class="dim">Portal embedded below (sandboxed). Browse KATORDINALS, Runes, Domains, Explorer on the big screen. Signing still happens on your phone — never enter seed words or wallet password on a TV/console.</p>
+<p class="dim">Portal embedded below (sandboxed). Browse KATORDINALS, KATRUNES, Domains, Explorer on the big screen. Signing still happens on your phone — never enter seed words or wallet password on a TV/console.</p>
 <iframe id="engineframe" title="8IE8IE Engine portal" sandbox="allow-scripts allow-forms allow-popups" referrerpolicy="no-referrer"></iframe>
 <div class="launch">
 <a href="https://8ie8ieengine.xyz/#ordinals" target="_blank" rel="noopener">KATORDINALS</a>
-<a href="https://8ie8ieengine.xyz/#runes" target="_blank" rel="noopener">Runes</a>
+<a href="https://8ie8ieengine.xyz/#runes" target="_blank" rel="noopener">KATRUNES</a>
 <a href="https://8ie8ieengine.xyz/#domains" target="_blank" rel="noopener">.kat Domains</a>
 <a href="https://8ie8ieengine.xyz/#explorer" target="_blank" rel="noopener">Explorer</a>
 <a href="https://8ie8ieengine.xyz/#forge" target="_blank" rel="noopener">FORGE</a>
@@ -337,8 +338,11 @@ function loadBalance(){
     b.textContent=hideBal?'Balance: \u2022\u2022\u2022\u2022 tKAT':(d.balanceKat+' tKAT');
     var hb=document.getElementById('hidebal');if(hb)hb.textContent=hideBal?'Show balances':'Hide balances';
     i.innerHTML=hideBal?'Assets hidden (walk-away mode).':
-      'Inscriptions: <b>'+fmt(d.inscriptionCount)+'</b> \u00b7 UTXOs: '+fmt(d.utxoCount)+
-      ' \u00b7 Runes: '+((d.runeBalances||[]).length)+
+      'Katordinals: <b>'+fmt(d.inscriptionCount)+'</b> \u00b7 UTXOs: '+fmt(d.utxoCount)+
+      ' \u00b7 KATRUNES: '+((d.runeBalances||[]).length)+
+      ' \u00b7 KATLAS plots: '+(d.katlasPlots?d.katlasPlots.length:'UNKNOWN')+
+      ' \u00b7 Characters: '+(d.characters?d.characters.length:'UNKNOWN')+
+      ' \u00b7 Domains (.kat/.kom/.rom/.8ie): '+(d.domains?d.domains.length:'UNKNOWN')+
       (d.protectedUtxoCount?' \u00b7 Protected UTXOs: '+d.protectedUtxoCount:'');
     var wa=document.getElementById('wassets'),html='';
     if(!hideBal){
@@ -346,7 +350,7 @@ function loadBalance(){
       for(j=0;j<Math.min(rb.length,8);j++)html+='\u2022 '+esc(rb[j].spacedName||rb[j].name)+' \u00b7 '+esc(rb[j].displayAmount||rb[j].amount)+'<br>';
       var ins=d.inscriptions||[];
       for(j=0;j<Math.min(ins.length,8);j++)html+='\u2022 Inscription #'+fmt(ins[j].inscriptionNumber!==undefined?ins[j].inscriptionNumber:ins[j].number)+' \u00b7 '+esc(ins[j].contentType||'')+'<br>';
-      if(!html)html='No runes or inscriptions on this address yet.';
+      if(!html)html='No KatRunes or Katordinals on this address yet. Protected UTXO assets are never spent as plain KAT.';
     }
     wa.innerHTML=html;
     var act=d.activity||[],ah='';
@@ -767,20 +771,24 @@ function sendReview(){
   var okAddr=bech32Valid(to);
   el.innerHTML='Review: send <b>'+(isNaN(amt)?'?':amt)+' tKAT</b> to <code style="word-break:break-all">'+esc(to||'?')+'</code><br>'+
     'Address checksum: '+(okAddr?'<b style="color:#0f6">valid tkat1</b>':'<b style="color:#f66">INVALID — check every character</b>')+
-    '<br>Network fee estimate: ~'+feeSat+' sat ('+rate+' sat/vB × ~141 vB) — exact fee shown on phone at signing.';
+    '<br>Network fee estimate: ~'+feeSat+' Katoshi ('+rate+' Katoshi/vB × ~141 vB) — exact fee shown on phone at signing.';
   return {to:to,amt:amt,rate:rate,feeSat:feeSat,okAddr:okAddr};
 }
 function reqSay(html){document.getElementById('reqmsg').innerHTML='<p class="reqstate">'+html+'</p>';}
 function stopReqPoll(){if(reqTimer){clearInterval(reqTimer);reqTimer=null;}
   document.getElementById('sendcancel').style.display='none';}
 function requestSend(){
+  var asset=document.getElementById('sendasset').value;
+  if(asset!=='kat'&&asset!=='katrunes'){
+    reqSay('<b style="color:#f66">Blocked fail-closed:</b> '+esc(asset)+' is a protected UTXO asset with no verified single-asset PSBT builder here. Nothing requested, nothing signed, nothing sent, and it was not spent as plain KAT. Use your paired phone wallet.');
+    return;}
   if(!paired||!S){reqSay('<b style="color:#f66">Pair your phone first (Pair / QR).</b> Nothing sent.');showMain('pair');return;}
   var r=sendReview();
   if(!r||!r.okAddr){reqSay('<b style="color:#f66">Invalid tkat1 address checksum.</b> Fix the address — nothing sent.');return;}
   if(isNaN(r.amt)||r.amt<=0){reqSay('<b style="color:#f66">Enter an amount above 0.</b> Nothing sent.');return;}
-  if(balSat!==null&&Math.round(r.amt*100000000)+r.feeSat>balSat){
+  if(asset==='kat'&&balSat!==null&&Math.round(r.amt*100000000)+r.feeSat>balSat){
     reqSay('<b style="color:#f66">Amount + estimated fee exceeds balance.</b> Nothing sent.');return;}
-  var detail=('Send '+r.amt+' tKAT to '+r.to+' fee~'+r.feeSat+'sat '+r.rate+'sat/vB').slice(0,200);
+  var detail=((asset==='katrunes'?'Send '+r.amt+' KATRUNES to ':'Send '+r.amt+' tKAT to ')+r.to+' fee~'+r.feeSat+'sat '+r.rate+'sat/vB').slice(0,200);
   reqCancelled=false;
   reqSay('Verifying gateways (witness-bound) before asking your phone…');
   katValueGate(function(gateErr){
