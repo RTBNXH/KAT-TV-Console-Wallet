@@ -1,35 +1,48 @@
-import { generateMnemonic, validateMnemonic, createSignerFromMnemonic,
-  encryptVault, decryptVault, decodeTaproot, selectCoins, signTransfer,
-  transferVsize, satToKat } from './lib/kat.mjs';
+// KAT TV / Console Wallet — Bytecoin-style GUI, watch-only pairing gate.
+// Ivan's rule: same login as before. TV shows QR + code, phone scans and
+// approves, TV stays watch-only, signing happens on the phone. There is
+// deliberately no seed/private-key/password field and no signing code here.
+import { createPairing, satToKat, isTkatAddress } from './lib/pairing.mjs';
+import { qrSvg } from './lib/qr.js';
 
 const GW = 'https://gateway.8ie8ieengine.xyz';
-const $ = (s, r=document) => r.querySelector(s);
+const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const store = {
-  get vault(){ try{return JSON.parse(localStorage.getItem('kat-tv-vault'))}catch{return null} },
-  set vault(v){ v ? localStorage.setItem('kat-tv-vault', JSON.stringify(v))
-                   : localStorage.removeItem('kat-tv-vault') },
-  get contacts(){ try{return JSON.parse(localStorage.getItem('kat-tv-contacts'))||[]}catch{return[]} },
-  set contacts(v){ localStorage.setItem('kat-tv-contacts', JSON.stringify(v)) },
-  get sent(){ try{return JSON.parse(localStorage.getItem('kat-tv-sent'))||[]}catch{return[]} },
-  set sent(v){ localStorage.setItem('kat-tv-sent', JSON.stringify(v.slice(0,100))) },
-};
-let address = localStorage.getItem('kat-tv-address') || '';
-let balanceSat = null, chain = null, section = 'overview';
+const pairing = createPairing({ gw: GW, fetchFn: fetch.bind(window),
+  storage: localStorage });
+let address = '', addresses = {}, balanceSat = null, chain = null;
+let section = 'overview', pollTimer = null, reqTimer = null;
 
+const contacts = {
+  get list(){ try{return JSON.parse(localStorage.getItem('kat-tv-contacts'))||[]}catch{return[]} },
+  set list(v){ localStorage.setItem('kat-tv-contacts', JSON.stringify(v)) },
+};
 const SECTIONS = [
   ['overview','⌂','Overview'],['send','➤','Send KAT'],
   ['tx','☰','Transactions'],['contacts','👤','Contacts'],
   ['node','⬢','Node'],['miner','⛏','Miner']];
 $('#side').innerHTML = SECTIONS.map(([id,ico,label]) =>
-  `<button data-sec="${id}"><span class="ico">${ico}</span>${label}</button>`).join('');
-document.querySelectorAll('#side button').forEach(b =>
-  b.onclick = () => show(b.dataset.sec));
+  `<button data-sec="${id}" disabled><span class="ico">${ico}</span>${label}</button>`).join('') +
+  '<button id="disconnect" disabled>Disconnect phone</button>';
+document.querySelectorAll('#side button[data-sec]').forEach(b =>
+  b.onclick = () => { if (pairing.isPaired) show(b.dataset.sec); });
+$('#disconnect').onclick = async () => {
+  if (!confirm('Disconnect this phone from the TV?')) return;
+  await pairing.revoke(); enterGate('Disconnected. Scan a new QR code to pair again.');
+};
 
+async function gw(path, opts){
+  const r = await fetch(GW + path, opts);
+  if (!r.ok) throw new Error('Gateway HTTP ' + r.status);
+  return r.json();
+}
 function header(){
-  $('#address').textContent = address || 'No wallet yet — create or import in Overview';
-  $('#balance').textContent = balanceSat == null ? '—' : satToKat(balanceSat);
+  $('#address').textContent = pairing.isPaired
+    ? address : 'Not paired — scan the QR code with your phone';
+  $('#balance').textContent = pairing.isPaired && balanceSat != null
+    ? satToKat(balanceSat) : '—';
+  $('#copy').disabled = !pairing.isPaired;
 }
 $('#copy').onclick = async () => {
   if (!address) return;
@@ -37,35 +50,83 @@ $('#copy').onclick = async () => {
   catch{ $('#copy').textContent = address; }
   setTimeout(()=>$('#copy').textContent='Copy address',2000);
 };
-async function gw(path, opts){
-  const r = await fetch(GW+path, opts);
-  if (!r.ok) throw new Error('Gateway HTTP '+r.status);
-  return r.json();
+
+// ---- Pairing gate: nothing wallet-like is reachable before this passes ----
+async function enterGate(note=''){
+  address=''; addresses={}; balanceSat=null;
+  document.querySelectorAll('#side button').forEach(b=>b.disabled=true);
+  $('#layout').classList.add('gated'); header();
+  $('#panel').innerHTML = `<div class="pairgate">
+    <h2>Pair your phone</h2>
+    <p>Scan this QR code with your phone camera, then approve in the KAT
+    wallet. This TV/console is <b>watch-only</b>: your seed and keys stay
+    on your phone, and every send is approved and signed there.</p>
+    <div id="qrbox" class="qrbox">Getting a pairing code…</div>
+    <div class="paircode" id="paircode">------</div>
+    <p id="pairstatus">${esc(note)}</p>
+    <p class="lbl">No camera? Open <b>gateway.8ie8ieengine.xyz/wallet</b>
+    on your phone and enter the code. Code is single-use and expires.</p>
+    <button class="btn" id="newcode">New code</button></div>`;
+  $('#newcode').onclick = () => enterGate();
+  $('#newcode').focus();
+  try{
+    const s = await pairing.create();
+    $('#qrbox').innerHTML = qrSvg(s.pair_url, 420);
+    $('#paircode').textContent = s.code;
+    clearInterval(pollTimer);
+    pollTimer = setInterval(pollPair, 2000); pollPair();
+  }catch(e){
+    $('#qrbox').textContent = 'Pairing server unreachable.';
+    $('#pairstatus').textContent = 'Check the TV internet connection, then press New code. ('+(e.message||e)+')';
+  }
 }
+async function pollPair(){
+  try{
+    const d = await pairing.poll();
+    if (pairing.isPaired){
+      clearInterval(pollTimer);
+      addresses = pairing.paired.watch_addresses || {};
+      address = pairing.paired.watch_address;
+      document.querySelectorAll('#side button').forEach(b=>b.disabled=false);
+      $('#layout').classList.remove('gated');
+      header(); show('overview'); refresh();
+    } else if (d.state === 'expired' || d.state === 'revoked'){
+      clearInterval(pollTimer);
+      enterGate('Code ' + d.state + ' — here is a fresh one.');
+    } else if (pairing.session?.expires_at){
+      const left = Math.max(0, Math.floor(pairing.session.expires_at - Date.now()/1000));
+      const el = $('#pairstatus');
+      if (el) el.textContent = 'Waiting for phone approval… code expires in ' +
+        Math.floor(left/60) + ':' + String(left%60).padStart(2,'0') + ' · single-use';
+    }
+  }catch{ /* transient relay error: keep polling until expiry */ }
+}
+
 async function refresh(){
   try{
     chain = await gw('/status');
-    const h = chain.height ?? chain.blocks ?? chain.tipHeight;
-    $('#height').textContent = 'Top block height: ' + (h ?? '—');
-    $('#sync').textContent = 'Wallet synchronized (light client via gateway)';
+    $('#height').textContent = 'Top block height: ' + (chain.height ?? '—');
+    $('#sync').textContent = pairing.isPaired
+      ? 'Paired · watch-only · light client via gateway' : 'Not paired';
   }catch{ $('#sync').textContent = 'Gateway unreachable — check connection'; }
-  if (address){
+  if (pairing.isPaired && address){
     try{
-      const d = await gw('/address/'+encodeURIComponent(address));
+      const d = await gw('/address/' + encodeURIComponent(address));
       balanceSat = d.balanceSat ?? d.balance_sat ??
         (d.balanceKat != null ? Math.round(d.balanceKat*1e8) : null);
     }catch{ /* keep last */ }
   }
   header();
-  if (section==='node') renderNode(false);
+  if (section==='node' && pairing.isPaired) renderNode(false);
 }
 setInterval(()=>{ $('#clock').textContent =
   'Time (UTC): '+new Date().toISOString().slice(0,19).replace('T',', '); },1000);
 setInterval(refresh, 30000);
 
 function show(id){
+  if (!pairing.isPaired) return;
   section = id;
-  document.querySelectorAll('#side button').forEach(b =>
+  document.querySelectorAll('#side button[data-sec]').forEach(b =>
     b.classList.toggle('active', b.dataset.sec===id));
   ({overview:renderOverview, send:renderSend, tx:renderTx,
     contacts:renderContacts, node:()=>renderNode(true),
@@ -73,139 +134,126 @@ function show(id){
   const first = $('#panel button, #panel input, #panel select, #panel textarea');
   if (first) first.focus();
 }
-// TV remote / keyboard spatial-ish navigation
+// TV remote / keyboard navigation (unchanged from the Bytecoin GUI)
 document.addEventListener('keydown', e => {
   const focusables = [...document.querySelectorAll(
     '#side button, #panel button, #panel input, #panel select, #panel textarea, header button')]
-    .filter(el => el.offsetParent !== null);
+    .filter(el => el.offsetParent !== null && !el.disabled);
   const i = focusables.indexOf(document.activeElement);
   if (['ArrowDown','ArrowRight'].includes(e.key) && i >= 0){
     e.preventDefault(); (focusables[i+1]||focusables[0]).focus();
   } else if (['ArrowUp','ArrowLeft'].includes(e.key) && i >= 0){
     e.preventDefault(); (focusables[i-1]||focusables.at(-1)).focus();
-  } else if (e.key === 'Escape' || e.key === 'Backspace' &&
-      !/INPUT|TEXTAREA/.test(document.activeElement.tagName)){
+  } else if (e.key === 'Escape' || (e.key === 'Backspace' &&
+      !/INPUT|TEXTAREA/.test(document.activeElement.tagName))){
     const active = $('#side button.active'); if (active) active.focus();
   }
 });
 
+function legacyVaultNotice(){
+  if (!localStorage.getItem('kat-tv-vault')) return '';
+  return `<div class="card warn"><b>Old TV wallet vault detected.</b>
+    This GUI no longer creates, imports or signs with a seed on the TV, and
+    that vault is not used. If its seed is safely backed up on paper/phone,
+    delete the TV copy:
+    <button class="btn danger" id="delvault">Delete old TV vault</button></div>`;
+}
 function renderOverview(){
+  const other = addresses.segwit && addresses.taproot
+    ? `<p>SegWit: ${esc(addresses.segwit)}<br>Taproot: ${esc(addresses.taproot)}</p>
+       <button class="btn alt" id="swapaddr">Show ${address===addresses.taproot?'SegWit':'Taproot'}</button>` : '';
   $('#panel').innerHTML = `<h2>Overview</h2>
   <div class="grid">
     <div class="card stat"><span class="lbl">Balance</span>
-      <b>${balanceSat==null?'—':satToKat(balanceSat)+' KAT'}</b>testnet</div>
+      <b>${balanceSat==null?'—':satToKat(balanceSat)+' KAT'}</b>testnet · watch-only</div>
     <div class="card stat"><span class="lbl">Block height</span>
-      <b>${esc(chain?.height ?? chain?.blocks ?? '—')}</b>light node</div>
+      <b>${esc(chain?.height ?? '—')}</b>light node</div>
     <div class="card stat"><span class="lbl">Network</span>
       <b>KAT testnet</b>mainnet not live</div>
   </div>
-  ${address ? `<div class="card"><b>Receive address</b><p style="word-break:break-all">${esc(address)}</p>
+  <div class="card"><b>Paired phone wallet</b>
+    <p style="word-break:break-all">${esc(address)}</p>${other}
+    <div class="qrbox small">${qrSvg(address,220)}</div>
     <button class="btn" id="ovcopy">Copy address</button>
-    <button class="btn alt" id="ovrefresh">Refresh balance</button></div>`
-  : `<div class="card warn"><b>No wallet on this TV yet.</b>
-     Create one here, or import your 12/24-word seed. The seed is stored only
-     as an encrypted vault in this browser — never sent anywhere.
-     <p>⚠ Anyone with the TV remote + your password can spend. For big
-     screens you don't control, prefer the watch-only pairing page
-     (<a href="wallet/tv.html">wallet/tv.html</a>).</p></div>`}
-  <div class="card"><h3>${store.vault?'Replace wallet':'Create / import wallet'}</h3>
-    <button class="btn" id="create">Create new wallet</button>
-    <label>Or import seed phrase<textarea id="seed" rows="3"
-      placeholder="12 or 24 words" autocomplete="off"></textarea></label>
-    <label>Wallet password (min 8 chars)<input id="pw" type="password"></label>
-    <button class="btn alt" id="import">Import seed</button>
-    <div id="ovmsg"></div></div>`;
-  const msg = t => $('#ovmsg').innerHTML = `<p>${esc(t)}</p>`;
-  if ($('#ovcopy')) $('#ovcopy').onclick = () => $('#copy').click();
-  if ($('#ovrefresh')) $('#ovrefresh').onclick = refresh;
-  $('#create').onclick = async () => {
-    const pw = $('#pw').value;
-    if (pw.length < 8) return msg('Set a password (min 8 chars) first, then Create.');
-    const seed = await generateMnemonic(128);
-    await saveWallet(seed, pw);
-    $('#panel').innerHTML = `<h2>Write down your seed</h2>
-      <p>Paper only. Anyone with these words owns the wallet. It will not be shown again.</p>
-      <div class="seed">${esc(seed)}</div>
-      <p>Address: ${esc(address)}</p>
-      <button class="btn" id="done">I wrote it down</button>`;
-    $('#done').onclick = () => show('overview'); $('#done').focus();
-  };
-  $('#import').onclick = async () => {
-    const seed = $('#seed').value.trim(), pw = $('#pw').value;
-    if (pw.length < 8) return msg('Password min 8 chars.');
-    if (!await validateMnemonic(seed)) return msg('Invalid seed phrase (checksum).');
-    await saveWallet(seed, pw); msg('Wallet imported: '+address); refresh();
-  };
-}
-async function saveWallet(seed, pw){
-  const signer = await createSignerFromMnemonic(seed);
-  address = signer.address; signer.destroy?.();
-  store.vault = await encryptVault(pw, { mnemonic: seed });
-  localStorage.setItem('kat-tv-address', address);
-  header();
+    <button class="btn alt" id="ovrefresh">Refresh balance</button></div>
+  ${legacyVaultNotice()}`;
+  $('#ovcopy').onclick = () => $('#copy').click();
+  $('#ovrefresh').onclick = refresh;
+  if ($('#swapaddr')) $('#swapaddr').onclick = () => {
+    address = address === addresses.taproot ? addresses.segwit : addresses.taproot;
+    balanceSat = null; header(); renderOverview(); refresh(); };
+  if ($('#delvault')) $('#delvault').onclick = () => {
+    if (!confirm('Delete the old TV vault? Only do this if the seed is backed up elsewhere.')) return;
+    localStorage.removeItem('kat-tv-vault');
+    localStorage.removeItem('kat-tv-address');
+    localStorage.removeItem('kat-tv-sent');
+    renderOverview(); };
 }
 function renderSend(){
-  const opts = store.contacts.map(c =>
+  const opts = contacts.list.map(c =>
     `<option value="${esc(c.address)}">${esc(c.label)}</option>`).join('');
   $('#panel').innerHTML = `<h2>Send KAT</h2>
-  ${address?'':'<div class="card warn">Create/import a wallet in Overview first.</div>'}
+  <div class="card">This screen cannot sign. Fill this in, then
+  <b>approve and sign on your paired phone</b>.</div>
   <label>Contact (optional)<select id="contact"><option value="">— manual address —</option>${opts}</select></label>
-  <label>Destination tkat1p… address<input id="dest" autocomplete="off"></label>
+  <label>Destination tkat1… address<input id="dest" autocomplete="off"></label>
   <label>Amount (testnet KAT)<input id="amt" inputmode="decimal" placeholder="1.0"></label>
   <label>Fee rate (sat/vB)<input id="fee" inputmode="decimal" value="1"></label>
-  <label>Wallet password<input id="pw" type="password"></label>
-  <button class="btn" id="send">Review &amp; send</button><div id="msg"></div>`;
+  <button class="btn" id="send">Request phone approval</button>
+  <button class="btn alt" id="cancelreq" style="display:none">Cancel request</button>
+  <div id="msg"></div>`;
   $('#contact').onchange = e => { if (e.target.value) $('#dest').value = e.target.value; };
+  $('#cancelreq').onclick = () => { clearInterval(reqTimer);
+    $('#msg').innerHTML = '<p>Cancelled on this screen. If it still shows on your phone, reject it there. Nothing signed.</p>';
+    $('#cancelreq').style.display='none'; };
   $('#send').onclick = async () => {
     const dest = $('#dest').value.trim(), amt = Number($('#amt').value);
-    const feeRate = Number($('#fee').value)||1, pw = $('#pw').value;
+    const feeRate = Number($('#fee').value) || 1;
     const msg = t => $('#msg').innerHTML = `<p>${esc(t)}</p>`;
-    if (!decodeTaproot(dest,'tkat')) return msg('Invalid tkat1p destination address.');
-    const amountSat = Math.round(amt*1e8);
-    if (!(amountSat >= 330)) return msg('Amount too small (min 330 sat).');
-    if (!confirm(`Send ${amt} testnet KAT to\n${dest}\nFee rate ${feeRate} sat/vB?`)) return;
+    if (!isTkatAddress(dest)) return msg('Enter a valid tkat1 destination (phone verifies checksum).');
+    if (!(amt > 0)) return msg('Enter an amount above 0.');
+    if (!confirm(`Ask phone to send ${amt} testnet KAT to\n${dest}\nFee rate ${feeRate} sat/vB?`)) return;
+    const detail = `Send ${amt} tKAT to ${dest} feeRate ${feeRate}sat/vB from ${address}`;
     try{
-      msg('Unlocking & signing locally…');
-      const { mnemonic } = await decryptVault(pw, store.vault);
-      const signer = await createSignerFromMnemonic(mnemonic);
-      const d = await gw('/address/'+encodeURIComponent(signer.address)+'?utxo_limit=500');
-      const sel = selectCoins(d.utxos||[], { targetSat: amountSat,
-        feeSatFor:(n,ch)=>Math.ceil(transferVsize(n,ch?2:1)*feeRate) });
-      if (!sel.ok) throw new Error(sel.detail||'Insufficient spendable balance');
-      const outputs = [{address:dest, amountSat, role:'destination'}];
-      if (sel.changeSat>0) outputs.push({address:signer.address, amountSat:sel.changeSat, role:'change'});
-      const signed = await signTransfer({ version:3, chainId:'kat-testnet',
-        feeSat:sel.feeSat, transfer:{destination:dest,amountSat},
-        inputs:sel.inputs, outputs }, signer);
-      signer.destroy?.();
-      const body = await gw('/api/tx/broadcast', { method:'POST',
-        headers:{'content-type':'application/json'},
-        body: JSON.stringify({ txHex: signed.txHex }) });
-      const txid = body.txid || signed.txid;
-      store.sent = [{txid, dest, amountSat, feeSat:sel.feeSat, at:Date.now()}, ...store.sent];
-      msg('Broadcast ✓ txid '+txid); refresh();
-    }catch(e){ msg('Failed: '+(e.message||e)); }
+      msg('Sending approval request to your paired phone…');
+      const d = await pairing.requestSend(detail);
+      $('#cancelreq').style.display = '';
+      const deadline = Date.now() + 5*60000;
+      clearInterval(reqTimer);
+      reqTimer = setInterval(async () => {
+        const left = deadline - Date.now();
+        if (left <= 0){ clearInterval(reqTimer);
+          return msg('Request expired — no phone answer. Nothing signed, nothing sent.'); }
+        try{
+          const st = await pairing.requestStatus(d.id);
+          if (st.state === 'approved'){ clearInterval(reqTimer);
+            msg('✓ Phone approved. Complete and sign on your phone; verify the txid there.'); refresh(); }
+          else if (st.state === 'rejected' || st.state === 'expired'){
+            clearInterval(reqTimer);
+            msg('Phone ' + st.state + ' the request. Nothing signed, nothing sent.'); }
+          else msg('📱 Waiting for phone approval… expires in ' +
+            Math.floor(left/60000) + ':' + String(Math.floor(left/1000)%60).padStart(2,'0'));
+        }catch{ /* keep polling */ }
+      }, 3000);
+    }catch(e){ msg('Request failed: ' + (e.message||e) + ' — nothing sent.'); }
   };
 }
 async function renderTx(){
   $('#panel').innerHTML = '<h2>Transactions</h2><p>Loading…</p>';
-  let rows = store.sent.map(t => `<tr><td>Sent (this TV)</td>
-    <td>${esc(t.txid)}</td><td>-${satToKat(t.amountSat)} KAT</td></tr>`);
-  if (address){
-    try{
-      const d = await gw('/address/'+encodeURIComponent(address));
-      const raw = d.activity || d.transactions || d.history || [];
-      rows = rows.concat(raw.map(t => `<tr><td>${esc(t.type||t.direction||'tx')}</td>
-        <td>${esc(t.txid||t.hash||'')}</td>
-        <td>${t.amountSat!=null?satToKat(t.amountSat)+' KAT':esc(t.amountKat??'')}</td></tr>`));
-    }catch{ rows.push('<tr><td colspan="3">Gateway activity unavailable</td></tr>'); }
-  }
+  let rows = [];
+  try{
+    const d = await gw('/address/' + encodeURIComponent(address));
+    const raw = d.activity || d.transactions || d.history || [];
+    rows = raw.map(t => `<tr><td>${esc(t.type||t.direction||'tx')}</td>
+      <td>${esc(t.txid||t.hash||'')}</td>
+      <td>${t.amountSat!=null?satToKat(t.amountSat)+' KAT':esc(t.amountKat??'')}</td></tr>`);
+  }catch{ rows = ['<tr><td colspan="3">Gateway activity unavailable</td></tr>']; }
   $('#panel').innerHTML = `<h2>Transactions</h2><table>
     <tr><th>Type</th><th>Txid</th><th>Amount</th></tr>
     ${rows.join('')||'<tr><td colspan="3">No transactions yet</td></tr>'}</table>`;
 }
 function renderContacts(){
-  const rows = store.contacts.map((c,i) => `<tr><td>${esc(c.label)}</td>
+  const rows = contacts.list.map((c,i) => `<tr><td>${esc(c.label)}</td>
     <td>${esc(c.address)}</td>
     <td><button class="btn alt" data-send="${i}">Send</button>
     <button class="btn danger" data-del="${i}">Delete</button></td></tr>`).join('');
@@ -213,60 +261,71 @@ function renderContacts(){
   <table><tr><th>Label</th><th>Address</th><th></th></tr>
   ${rows||'<tr><td colspan="3">No contacts yet</td></tr>'}</table>
   <div style="text-align:right;margin-top:22px">
-    <button class="btn" id="add">Add contact</button></div>
-  <div id="form"></div>`;
+    <button class="btn" id="add">Add contact</button></div><div id="form"></div>`;
   $('#add').onclick = () => {
     $('#form').innerHTML = `<div class="card">
       <label>Label<input id="clabel"></label>
-      <label>tkat1p… address<input id="caddr"></label>
+      <label>tkat1… address<input id="caddr"></label>
       <button class="btn" id="csave">Save contact</button><span id="cmsg"></span></div>`;
     $('#clabel').focus();
     $('#csave').onclick = () => {
       const label=$('#clabel').value.trim(), addr=$('#caddr').value.trim();
-      if (!label || !decodeTaproot(addr,'tkat')){
-        $('#cmsg').textContent=' Enter a label and a valid tkat1p address.'; return; }
-      store.contacts = [...store.contacts, {label, address:addr}];
+      if (!label || !isTkatAddress(addr)){
+        $('#cmsg').textContent=' Enter a label and a tkat1 address (phone verifies checksum at send).'; return; }
+      contacts.list = [...contacts.list, {label, address:addr}];
       renderContacts();
     };
   };
   document.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
-    const c=[...store.contacts]; c.splice(+b.dataset.del,1);
-    store.contacts=c; renderContacts(); });
+    const c=[...contacts.list]; c.splice(+b.dataset.del,1);
+    contacts.list=c; renderContacts(); });
   document.querySelectorAll('[data-send]').forEach(b => b.onclick = () => {
-    show('send'); $('#dest').value = store.contacts[+b.dataset.send].address; });
+    show('send'); $('#dest').value = contacts.list[+b.dataset.send].address; });
 }
 function renderNode(rerender=true){
   if (!rerender && section!=='node') return;
   const c = chain || {};
   $('#panel').innerHTML = `<h2>Node</h2>
   <div class="grid">
-    <div class="card stat"><span class="lbl">Block height</span><b>${esc(c.height??c.blocks??'—')}</b></div>
-    <div class="card stat"><span class="lbl">Peers (gateway)</span><b>${esc(c.peers??'—')}</b></div>
-    <div class="card stat"><span class="lbl">Mempool</span><b>${esc(c.mempool??'—')}</b></div>
-    <div class="card stat"><span class="lbl">Inscriptions</span><b>${esc(c.inscriptions??'—')}</b></div>
+    <div class="card stat"><span class="lbl">Block height</span><b>${esc(c.height??'—')}</b></div>
+    <div class="card stat"><span class="lbl">Peers (gateway node)</span><b>${esc(c.peers??'—')}</b></div>
+    <div class="card stat"><span class="lbl">Mempool tx</span><b>${esc(c.mempoolTx??c.mempool??'—')}</b></div>
+    <div class="card stat"><span class="lbl">Inscriptions</span><b>${esc(c.inscriptionCount??c.inscriptions??'—')}</b></div>
   </div>
-  <div class="card">This TV is a <b>light client</b>: it reads chain state from
-  the KAT gateway and is not a P2P peer — it does not relay or validate blocks.
+  <div class="card">This TV/console is a <b>light client</b>: it reads chain
+  state from the KAT gateway and is not a P2P peer — it does not relay or
+  validate blocks, and light screens do not keep the chain up alone.
   For a real full node, run the Pi edition
-  (<a href="https://github.com/RTBNXH/KAT-Lite-Pi-Node">KAT-Lite-Pi-Node</a>),
-  which syncs headers/blocks and mines RandomX.
+  (<a href="https://github.com/RTBNXH/KAT-Lite-Pi-Node">KAT-Lite-Pi-Node</a>).
   <p><button class="btn" id="nrefresh">Refresh now</button></p></div>`;
   $('#nrefresh').onclick = refresh;
 }
 function renderMiner(){
   $('#panel').innerHTML = `<h2>Miner</h2>
-  <div class="card warn"><b>No fake mining.</b> A TV/console browser cannot
-  mine KAT RandomX effectively, and this page will not pretend to hash.
-  Real mining runs on the Pi node edition
-  (<a href="https://github.com/RTBNXH/KAT-Lite-Pi-Node">KAT-Lite-Pi-Node</a>) —
-  proven finding real testnet blocks at ~5 H/s.</div>
-  <div class="card"><b>Mining payout address (this TV wallet)</b>
-  <p style="word-break:break-all">${esc(address||'Create a wallet in Overview first')}</p>
-  <p>Use this address as the payout on your Pi miner, then watch the balance
-  here. Legacy browser pool/solo miner page: <a href="wallet/tv.html">wallet/tv.html</a>
-  (opt-in, warmup can take ~2 minutes on TV hardware).</p>
+  <div class="card warn"><b>Honest labels.</b> Stock <b>PS4 browser =
+  viewer only</b> (no WebAssembly/JIT mining). <b>Xbox Edge</b> can run the
+  opt-in browser miner. A TV browser will not pretend to hash here.</div>
+  <div class="card"><b>Mining payout address (paired phone wallet)</b>
+  <p style="word-break:break-all">${esc(address)}</p>
+  <p>Use this as payout on the Pi miner or the legacy opt-in browser
+  pool/solo miner (<a href="wallet/tv.html">wallet/tv.html</a>), then watch
+  the balance here. Mining is opt-in, never automatic.</p>
   <button class="btn" id="mcopy">Copy payout address</button></div>`;
   $('#mcopy').onclick = () => $('#copy').click();
 }
+
 setTimeout(()=>$('#splash').classList.add('hide'), 1600);
-header(); show('overview'); refresh();
+header(); refresh();
+(async () => {
+  // Returning screen: relay must confirm the saved session before unlock.
+  if (pairing.restore()){
+    try{ await pairing.poll(true); }catch{}
+    if (pairing.isPaired){
+      addresses = pairing.paired.watch_addresses || {};
+      address = pairing.paired.watch_address;
+      document.querySelectorAll('#side button').forEach(b=>b.disabled=false);
+      header(); show('overview'); refresh(); return;
+    }
+  }
+  enterGate();
+})();
